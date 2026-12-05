@@ -47,8 +47,15 @@
       </thead>
       <tbody>
         <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
-          <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
-          <td>{{ row.status }}</td>
+          <td v-for="column in meta.fields" :key="column">
+            <template v-if="column === '凭据核验' && row[column]">
+              <span :class="['evidence-note', { 'evidence-blocked': row.status === '待补证' }]">{{ row[column] }}</span>
+            </template>
+            <template v-else>{{ row[column] ?? '—' }}</template>
+          </td>
+          <td>
+            <span :class="['status-tag', { 'status-pending-evidence': row.status === '待补证' }]">{{ row.status }}</span>
+          </td>
           <td class="row-actions">
             <button
               v-for="action in meta.actions"
@@ -86,6 +93,29 @@
       </form>
     </div>
 
+    <div v-if="showEvidence" class="modal-backdrop" data-testid="evidence-modal">
+      <form class="modal" @submit.prevent="submitEvidence">
+        <h3>补证重核 · {{ meta.entity }} #{{ evidenceRow?.id }}</h3>
+        <p class="page-desc">
+          待补证结论不能签发禁火令。请改挂覆盖「{{ evidenceRow?.['评估区域'] }}」且不在传感器故障时段的有效测报。
+        </p>
+        <label class="create-field">
+          <span>气象凭据（测报ID，多个用逗号分隔）</span>
+          <input v-model="evidenceValues['气象凭据']" data-testid="evidence-ids" required placeholder="例如：5" />
+        </label>
+        <label class="create-field">
+          <span>评估时段（选填，覆盖原评估时段时同步更正）</span>
+          <input v-model="evidenceValues['评估时段']" data-testid="evidence-period" placeholder="例如：2026-12-05 06:00 至 2026-12-05 12:00" />
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showEvidence = false">取消</button>
+          <button class="btn primary" data-testid="submit-evidence" type="submit" :disabled="creating">
+            {{ creating ? '核验中…' : '提交补证并重新核验' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -115,12 +145,18 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const showEvidence = ref(false)
+const evidenceRow = ref<EntryRow | null>(null)
+const evidenceValues = ref<Record<string, string>>({ 气象凭据: '', 评估时段: '' })
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
   {
     label: meta.metrics[2],
-    value: rows.value.filter((row) => row.status === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
+    value: rows.value.filter((row) =>
+      row.status === (meta.statuses.includes('待补证')
+        ? '待补证'
+        : meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
   },
 ])
 const statusSummary = computed(() =>
@@ -167,12 +203,42 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  if (action === '补证重核') {
+    evidenceRow.value = row
+    evidenceValues.value = {
+      气象凭据: String(row['气象凭据'] ?? ''),
+      评估时段: String(row['评估时段'] ?? ''),
+    }
+    showEvidence.value = true
+    return
+  }
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function submitEvidence() {
+  if (!evidenceRow.value) return
+  creating.value = true
+  errorMessage.value = ''
+  try {
+    const result = await applyAction(
+      meta.key,
+      Number(evidenceRow.value.id),
+      '补证重核',
+      evidenceValues.value,
+    )
+    if (!result.ok) throw new Error(result.message)
+    showEvidence.value = false
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '补证核验失败'
+  } finally {
+    creating.value = false
   }
 }
 
@@ -192,3 +258,28 @@ async function reload() {
 
 onMounted(reload)
 </script>
+
+<style scoped>
+.status-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  background: #e6f7ff;
+  color: #096dd9;
+  white-space: nowrap;
+}
+.status-pending-evidence {
+  background: #fff1f0;
+  color: #cf1322;
+  border: 1px solid #ffa39e;
+}
+.evidence-note {
+  font-size: 12px;
+  color: #389e0d;
+}
+.evidence-blocked {
+  color: #cf1322;
+  font-weight: 600;
+}
+</style>
